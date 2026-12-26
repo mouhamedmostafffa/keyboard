@@ -1,0 +1,61 @@
+name: Build keyboard APK
+on:
+  workflow_dispatch:
+  push:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: HeliBorg/HeliBoard
+          ref: v4.2
+      - name: iOS style patch
+        run: |
+          cat > /tmp/patch.py <<'PY'
+          import re
+          base = "app/src/main/java/helium314/keyboard/"
+          def edit(path, pattern, new):
+              p = base + path
+              s = open(p, encoding="utf-8").read()
+              s, n = re.subn(pattern, new, s, count=1, flags=re.S)
+              assert n == 1, "patch failed: " + pattern
+              open(p, "w", encoding="utf-8").write(s)
+
+          d = "latin/settings/Defaults.kt"
+          edit(d, r"(PREF_THEME_STYLE = KeyboardTheme\.)STYLE_MATERIAL", r"\1STYLE_ROUNDED")
+          edit(d, r"(PREF_THEME_KEY_BORDERS = )false", r"\1true")
+          edit(d, r"(PREF_SHOW_EMOJI_KEY = )false", r"\1true")
+
+          # clipboard button always visible in the toolbar
+          edit("latin/utils/ToolbarUtils.kt",
+               r"(val defaultPinnedToolbarPref = .*?it\.name \+ Separators\.KV \+ )false",
+               r"\1(it == CLIPBOARD)")
+
+          # iOS colors: background, keys, function keys, space bar, text
+          def colors(theme, values):
+              new = ",\n".join('"%s".toColorInt()' % v for v in values)
+              edit("keyboard/KeyboardTheme.kt",
+                   r"(\b%s -> DefaultColors\(.*?gesture_trail_color_\w+\),\s*).*?(?=,\s*ContextCompat\.getColor\(context, R\.color\.key_hint)" % theme,
+                   lambda m: m.group(1) + new)
+          colors("THEME_LIGHT", ["#D3D5DB", "#FFFFFF", "#F4F4F6", "#FFFFFF", "#000000"])
+          colors("THEME_DARK", ["#2B2B2D", "#6B6B6E", "#48484A", "#6B6B6E", "#FFFFFF"])
+          PY
+          python3 /tmp/patch.py
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
+      - name: Keep the same signing key between builds
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.android/debug.keystore
+            ~/.config/.android/debug.keystore
+          key: debug-keystore-v1
+      - uses: gradle/actions/setup-gradle@v4
+      - run: chmod +x gradlew && ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: keyboard-apk
+          path: app/build/outputs/apk/debug/*.apk
